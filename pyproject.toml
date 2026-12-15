@@ -7,16 +7,26 @@ authors = [
     { name = "RiyadhBenhallou", email = "riadhriadh2004@gmail.com" }
 ]
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "fastapi>=0.168.1",
+    "google-auth-oauthlib>=1.6.0",
+    "pydantic-ai>=2.81.0",
+    "pydantic-settings>=2.16.4",
+    "uvicorn[standard]>=0.57.0",
+]
 
 [project.scripts]
-customer-support-agent = "customer_support_agent:main"
+customer-support-agent = "app:main"
 
 [build-system]
 requires = ["uv_build>=0.13.14,<0.14.0"]
 build-backend = "uv_build"
 
+[tool.uv.build-backend]
+module-name = "app"
+
 [dependency-groups]
 dev = [
     "ipykernel>=7.4.0",
+    "streamlit>=1.68.0",
 ]

@@ -1,0 +1,88 @@
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+DEFAULT_SYSTEM_PROMPT = (
+    "You are a helpful, accurate, and polite customer support agent. "
+    "Resolve user inquiries clearly and concisely, and escalate or ask "
+    "clarifying questions when necessary."
+)
+
+
+class Settings(BaseSettings):
+    """Application and agent configuration loaded from environment variables."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    # FastAPI / Server settings
+    app_name: str = "Customer Support Agent"
+    app_version: str = "0.1.0"
+    environment: Literal["development", "staging", "production"] = "development"
+    debug: bool = False
+    host: str = "0.0.0.0"
+    port: int = Field(default=8000, ge=1, le=65535)
+    cors_origins: list[str] = Field(default_factory=lambda: ["*"])
+
+    # LLM / Provider credentials
+    llm_model: str = "google:gemini-3.1-flash-lite"
+    openai_api_key: SecretStr | None = None
+    gemini_api_key: SecretStr | None = None
+    anthropic_api_key: SecretStr | None = None
+
+    # PydanticAI agent settings
+    agent_max_retries: int = Field(default=2, ge=0)
+    agent_temperature: float = Field(default=0.2, ge=0.0, le=2.0)
+    agent_max_tokens: int | None = Field(default=None, ge=1)
+    agent_timeout_seconds: float = Field(default=30.0, gt=0.0)
+    agent_system_prompt: str = DEFAULT_SYSTEM_PROMPT
+
+    # Gmail MCP settings
+    gmail_mcp_enabled: bool = False
+    gmail_mcp_transport: Literal["stdio", "streamable_http", "sse"] = "stdio"
+    gmail_mcp_command: str = "npx"
+    gmail_mcp_args: list[str] = Field(
+        default_factory=lambda: ["-y", "@gongrzhe/server-gmail-autoauth-mcp"]
+    )
+    gmail_mcp_url: str | None = None
+    gmail_mcp_headers: dict[str, str] = Field(default_factory=dict)
+    gmail_mcp_approval_choice: Literal[
+        "ALLOW_ONCE", "ALLOW_AUDIENCE_ALWAYS", "ALLOW_TOOL_ALWAYS", "DENY_ONCE"
+    ] = "ALLOW_ONCE"
+    gmail_mcp_allowed_tools: list[str] = Field(
+        default_factory=lambda: [
+            "send_message",
+            "reply",
+            "create_draft",
+            "get_thread",
+            "get_message",
+            "search_threads",
+        ]
+    )
+    mcp_config_file: Path | None = None
+
+    # Google OAuth2 settings (for Gmail MCP authentication)
+    google_client_id: str | None = None
+    google_client_secret: SecretStr | None = None
+    google_refresh_token: SecretStr | None = None
+    gmail_token_file: Path = Path("token.json")
+    gmail_oauth_scopes: list[str] = Field(
+        default_factory=lambda: [
+            "https://www.googleapis.com/auth/gmail.send",
+            "https://www.googleapis.com/auth/gmail.readonly",
+        ]
+    )
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Return cached application settings instance."""
+    return Settings()

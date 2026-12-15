@@ -8,3 +8,12 @@ wheels/
 
 # Virtual environments
 .venv
+
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# Google / Gmail OAuth credentials
+credentials.json
+token.json

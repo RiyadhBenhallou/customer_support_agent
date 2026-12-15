@@ -1,0 +1,203 @@
+import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse
+from google_auth_oauthlib.flow import Flow
+from pydantic import BaseModel, Field
+from pydantic_ai.messages import ModelMessage, ToolCallPart
+
+from app.agent_config import AgentDeps, create_support_agent
+from app.settings import Settings, get_settings
+
+
+class ChatRequest(BaseModel):
+    """Payload for sending a message to the customer support agent."""
+
+    message: str = Field(..., min_length=1)
+    session_id: str | None = None
+    customer_id: str | None = None
+
+
+class ToolCallSummary(BaseModel):
+    """Summary of a tool call executed during an agent turn."""
+
+    tool_name: str
+    args: Any = None
+
+
+class ChatResponse(BaseModel):
+    """Response returned from the customer support agent."""
+
+    reply: str
+    session_id: str
+    tool_calls: list[ToolCallSummary] = Field(default_factory=list)
+
+
+def _extract_tool_calls(messages: list[ModelMessage]) -> list[ToolCallSummary]:
+    calls: list[ToolCallSummary] = []
+    for msg in messages:
+        for part in getattr(msg, "parts", []):
+            if isinstance(part, ToolCallPart):
+                calls.append(
+                    ToolCallSummary(tool_name=part.tool_name, args=part.args_as_dict())
+                )
+    return calls
+
+
+def _google_client_config(settings: Settings) -> dict[str, Any]:
+    if not settings.google_client_id or not settings.google_client_secret:
+        raise HTTPException(
+            status_code=400,
+            detail="GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET must be set in .env.",
+        )
+    return {
+        "web": {
+            "client_id": settings.google_client_id,
+            "client_secret": settings.google_client_secret.get_secret_value(),
+            "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+            "token_uri": "https://oauth2.googleapis.com/token",
+        }
+    }
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Initialize shared application resources and MCP connections on startup."""
+    settings = get_settings()
+    support_agent = create_support_agent(settings)
+    app.state.settings = settings
+    app.state.support_agent = support_agent
+    app.state.sessions: dict[str, list[ModelMessage]] = {}
+    app.state.oauth_flows: dict[str, Flow] = {}
+    async with support_agent:
+        yield
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    """Create and configure the FastAPI application."""
+    resolved_settings = settings or get_settings()
+
+    application = FastAPI(
+        title=resolved_settings.app_name,
+        version=resolved_settings.app_version,
+        debug=resolved_settings.debug,
+        lifespan=lifespan,
+    )
+
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=resolved_settings.cors_origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    @application.get("/", tags=["meta"])
+    async def root() -> dict[str, str]:
+        return {
+            "name": resolved_settings.app_name,
+            "version": resolved_settings.app_version,
+            "environment": resolved_settings.environment,
+            "status": "running",
+        }
+
+    @application.get("/health", tags=["meta"])
+    async def health_check() -> dict[str, str]:
+        return {
+            "status": "ok",
+            "model": resolved_settings.llm_model,
+        }
+
+    @application.post("/chat", response_model=ChatResponse, tags=["agent"])
+    async def chat(payload: ChatRequest, request: Request) -> ChatResponse:
+        session_id = payload.session_id or uuid.uuid4().hex
+        sessions: dict[str, list[ModelMessage]] = request.app.state.sessions
+        history = sessions.get(session_id)
+
+        deps = AgentDeps(
+            request_id=uuid.uuid4().hex,
+            customer_id=payload.customer_id,
+        )
+        result = await request.app.state.support_agent.run(
+            payload.message,
+            deps=deps,
+            message_history=history,
+        )
+        sessions[session_id] = result.all_messages()
+
+        return ChatResponse(
+            reply=result.output,
+            session_id=session_id,
+            tool_calls=_extract_tool_calls(result.new_messages()),
+        )
+
+    @application.get("/auth/google/status", tags=["auth"])
+    async def google_auth_status(request: Request) -> dict[str, Any]:
+        settings_obj: Settings = request.app.state.settings
+        has_token = settings_obj.gmail_token_file.exists() or bool(
+            settings_obj.google_refresh_token
+        )
+        return {
+            "authenticated": has_token,
+            "token_file": str(settings_obj.gmail_token_file),
+            "has_client_credentials": bool(
+                settings_obj.google_client_id and settings_obj.google_client_secret
+            ),
+            "gmail_mcp_enabled": settings_obj.gmail_mcp_enabled,
+        }
+
+    @application.get("/auth/google/login", tags=["auth"])
+    async def google_auth_login(request: Request) -> dict[str, str]:
+        settings_obj: Settings = request.app.state.settings
+        redirect_uri = str(request.url_for("google_auth_callback"))
+        flow = Flow.from_client_config(
+            _google_client_config(settings_obj),
+            scopes=settings_obj.gmail_oauth_scopes,
+            redirect_uri=redirect_uri,
+        )
+        auth_url, state = flow.authorization_url(
+            access_type="offline",
+            prompt="consent",
+            include_granted_scopes="true",
+        )
+        request.app.state.oauth_flows[state] = flow
+        return {"auth_url": auth_url, "redirect_uri": redirect_uri}
+
+    @application.get(
+        "/auth/google/callback", name="google_auth_callback", tags=["auth"]
+    )
+    async def google_auth_callback(
+        request: Request, code: str, state: str
+    ) -> HTMLResponse:
+        settings_obj: Settings = request.app.state.settings
+        flow: Flow | None = request.app.state.oauth_flows.pop(state, None)
+        if flow is None:
+            raise HTTPException(
+                status_code=400, detail="Invalid or expired OAuth state."
+            )
+        flow.fetch_token(code=code)
+        creds = flow.credentials
+        settings_obj.gmail_token_file.write_text(creds.to_json(), encoding="utf-8")
+        return HTMLResponse(
+            "<html><body style='font-family:sans-serif;padding:2rem;'>"
+            "<h2>Google authentication succeeded</h2>"
+            "<p>Your OAuth token has been saved. You can close this tab and "
+            "return to the Streamlit app.</p>"
+            "</body></html>"
+        )
+
+    @application.post("/auth/google/logout", tags=["auth"])
+    async def google_auth_logout(request: Request) -> dict[str, bool]:
+        settings_obj: Settings = request.app.state.settings
+        if settings_obj.gmail_token_file.exists():
+            settings_obj.gmail_token_file.unlink()
+        return {"logged_out": True}
+
+    return application
+
+
+app = create_app()
