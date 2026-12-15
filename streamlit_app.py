@@ -151,6 +151,56 @@ with st.sidebar:
                 title="Missing OAuth client credentials",
             )
 
+    if health_data:
+        st.divider()
+        st.subheader("Gmail poller & knowledge base", anchor=False)
+        try:
+            poller_info = api_get(api_url, "/poller/status")
+            state_text = "Running" if poller_info.get("running") else "Stopped"
+            st.caption(
+                f"Poller: **{state_text}** (every {poller_info.get('interval_seconds')}s)"
+            )
+            if poller_info.get("last_run_summary"):
+                st.json(poller_info["last_run_summary"])
+        except Exception:
+            pass
+
+        if st.button(
+            "Poll inbox now",
+            icon=":material/mark_email_read:",
+            width="stretch",
+        ):
+            try:
+                summary = api_post(api_url, "/poller/run-once")
+                st.success(f"Poll complete: {summary}", title="Poller ran")
+            except Exception as exc:
+                st.error(f"Poll failed: {exc}", title="Poller error")
+
+        with st.form("add_kb_form", clear_on_submit=True):
+            kb_title = st.text_input("KB article title")
+            kb_content = st.text_area("KB article content", height=100)
+            submitted = st.form_submit_button(
+                "Add to knowledge base",
+                icon=":material/library_add:",
+                width="stretch",
+            )
+            if submitted:
+                if not kb_content.strip():
+                    st.warning("Content is required.")
+                else:
+                    try:
+                        res = api_post(
+                            api_url,
+                            "/knowledge",
+                            {"title": kb_title or None, "content": kb_content},
+                        )
+                        st.success(
+                            f"Indexed chunk #{res['id']}.",
+                            title="Knowledge base updated",
+                        )
+                    except Exception as exc:
+                        st.error(f"Failed to index: {exc}", title="KB error")
+
 st.title("Customer support agent", anchor=False)
 st.caption("Test chat and Gmail MCP actions through the FastAPI backend.")
 

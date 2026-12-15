@@ -1,0 +1,215 @@
+import asyncio
+import logging
+from typing import Any
+
+from pydantic_ai import Agent
+from pydantic_ai.mcp import MCPToolset
+
+from app.agent_config import AgentDeps
+from app.db import PostgresStore
+from app.embeddings import GeminiEmbedder
+from app.settings import Settings
+
+logger = logging.getLogger(__name__)
+
+
+def _unwrap_mcp_toolset(toolset: Any) -> MCPToolset | None:
+    """Return the underlying MCPToolset even if wrapped by FilteredToolset."""
+    if isinstance(toolset, MCPToolset):
+        return toolset
+    wrapped = getattr(toolset, "wrapped", None)
+    if isinstance(wrapped, MCPToolset):
+        return wrapped
+    return None
+
+
+def _find_gmail_mcp_toolset(agent: Agent[AgentDeps, str]) -> MCPToolset | None:
+    """Locate the Gmail MCPToolset attached to the agent."""
+    for ts in agent.toolsets:
+        mcp_ts = _unwrap_mcp_toolset(ts)
+        if mcp_ts is not None and mcp_ts.id == "gmail":
+            return mcp_ts
+    return None
+
+
+def _extract_dict(result: Any) -> dict[str, Any]:
+    """Extract structured dict payload from a FastMCP CallToolResult."""
+    structured = getattr(result, "structured_content", None)
+    if isinstance(structured, dict):
+        return structured
+    data = getattr(result, "data", None)
+    if hasattr(data, "model_dump"):
+        return data.model_dump()
+    if isinstance(data, dict):
+        return data
+    return {}
+
+
+class GmailPoller:
+    """Background poller that checks Gmail every minute for new customer emails."""
+
+    def __init__(
+        self,
+        *,
+        settings: Settings,
+        agent: Agent[AgentDeps, str],
+        db: PostgresStore,
+        embedder: GeminiEmbedder | None,
+    ) -> None:
+        self.settings = settings
+        self.agent = agent
+        self.db = db
+        self.embedder = embedder
+        self._stop_event = asyncio.Event()
+        self._task: asyncio.Task[None] | None = None
+        self.last_run_summary: dict[str, Any] | None = None
+
+    def start(self) -> None:
+        """Start the background polling loop if not already running."""
+        if self._task is not None and not self._task.done():
+            return
+        self._stop_event.clear()
+        self._task = asyncio.create_task(self._run_loop(), name="gmail-poller")
+
+    async def stop(self) -> None:
+        """Signal the poller to stop and wait for it to exit."""
+        self._stop_event.set()
+        if self._task is not None:
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+            self._task = None
+
+    async def _run_loop(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                self.last_run_summary = await self.poll_once()
+            except Exception as exc:
+                logger.exception("Gmail poller tick failed: %s", exc)
+                self.last_run_summary = {"error": str(exc)}
+
+            try:
+                await asyncio.wait_for(
+                    self._stop_event.wait(),
+                    timeout=self.settings.poller_interval_seconds,
+                )
+            except TimeoutError:
+                continue
+
+    async def poll_once(self) -> dict[str, Any]:
+        """Run a single poll cycle: search unread threads, process unseen messages."""
+        mcp_ts = _find_gmail_mcp_toolset(self.agent)
+        if mcp_ts is None:
+            raise RuntimeError("Gmail MCP toolset is not attached to the agent.")
+
+        search_res = await mcp_ts.client.call_tool(
+            "search_threads",
+            {
+                "query": self.settings.poller_query,
+                "maxResults": self.settings.poller_max_threads,
+                "view": "THREAD_VIEW_SUMMARY",
+            },
+        )
+        search_data = _extract_dict(search_res)
+        threads = search_data.get("threads") or []
+
+        processed_count = 0
+        skipped_count = 0
+        failed_count = 0
+
+        for thread_summary in threads:
+            thread_id = thread_summary.get("id")
+            if not thread_id:
+                continue
+
+            thread_res = await mcp_ts.client.call_tool(
+                "get_thread",
+                {"threadId": thread_id, "messageFormat": "PLAIN_TEXT"},
+            )
+            thread_data = _extract_dict(thread_res)
+            messages = thread_data.get("messages") or []
+            if not messages:
+                continue
+
+            latest = messages[-1]
+            message_id = latest.get("id")
+            if not message_id:
+                continue
+
+            if await self.db.is_message_processed(message_id):
+                skipped_count += 1
+                continue
+
+            labels = latest.get("labelIds") or []
+            if "SENT" in labels and "INBOX" not in labels:
+                await self.db.mark_message_processed(
+                    message_id=message_id,
+                    thread_id=thread_id,
+                    sender=latest.get("sender"),
+                    subject=latest.get("subject"),
+                    status="skipped_sent",
+                )
+                skipped_count += 1
+                continue
+
+            sender = latest.get("sender") or "unknown"
+            subject = latest.get("subject") or "(no subject)"
+            body = latest.get("plaintextBody") or latest.get("snippet") or ""
+
+            prompt = (
+                "A new customer support email arrived. Process it now:\n"
+                f"- Thread ID: {thread_id}\n"
+                f"- Message ID: {message_id}\n"
+                f"- From: {sender}\n"
+                f"- Subject: {subject}\n\n"
+                f"Email body:\n{body}\n\n"
+                "Instructions:\n"
+                "1. Use `search_knowledge_base` to find relevant documentation.\n"
+                "2. If the knowledge base answers the question clearly, reply to "
+                f"the customer using `reply` with `messageId='{message_id}'`.\n"
+                "3. If the knowledge base does not have the answer or human help "
+                "is required, call `escalate_to_human` with the reason, customer "
+                "email, subject, and a short snippet."
+            )
+
+            deps = AgentDeps(
+                customer_id=sender,
+                db=self.db,
+                embedder=self.embedder,
+                slack_webhook_url=(
+                    self.settings.slack_webhook_url.get_secret_value()
+                    if self.settings.slack_webhook_url
+                    else None
+                ),
+                thread_id=thread_id,
+                message_id=message_id,
+            )
+
+            try:
+                result = await self.agent.run(prompt, deps=deps)
+                await self.db.mark_message_processed(
+                    message_id=message_id,
+                    thread_id=thread_id,
+                    sender=sender,
+                    subject=subject,
+                    status="processed",
+                    summary=result.output[:500],
+                )
+                processed_count += 1
+            except Exception as exc:
+                logger.exception(
+                    "Failed processing message %s (thread %s): %s",
+                    message_id,
+                    thread_id,
+                    exc,
+                )
+                failed_count += 1
+
+        return {
+            "threads_found": len(threads),
+            "processed": processed_count,
+            "skipped": skipped_count,
+            "failed": failed_count,
+        }

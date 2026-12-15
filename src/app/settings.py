@@ -8,8 +8,12 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_SYSTEM_PROMPT = (
     "You are a helpful, accurate, and polite customer support agent. "
-    "Resolve user inquiries clearly and concisely, and escalate or ask "
-    "clarifying questions when necessary."
+    "Always search the knowledge base (`search_knowledge_base`) before answering "
+    "policy, product, or account questions. Do not invent information that is not "
+    "in the knowledge base. If the knowledge base does not contain the answer, "
+    "or if the request requires human intervention (such as refunds, disputes, or "
+    "account changes), call `escalate_to_human` with a clear reason and let the "
+    "customer know a human specialist will follow up."
 )
 
 
@@ -80,6 +84,20 @@ class Settings(BaseSettings):
             "https://www.googleapis.com/auth/gmail.readonly",
         ]
     )
+
+    # Supabase Postgres + pgvector settings
+    database_url: SecretStr | None = None
+    embedding_model: str = "gemini-embedding-001"
+    embedding_dimensions: int = Field(default=768, ge=128, le=2000)
+
+    # Slack escalation webhook
+    slack_webhook_url: SecretStr | None = None
+
+    # 1-minute Gmail poller settings
+    poller_enabled: bool = False
+    poller_interval_seconds: int = Field(default=60, ge=10)
+    poller_query: str = "in:inbox is:unread"
+    poller_max_threads: int = Field(default=10, ge=1, le=50)
 
 
 @lru_cache

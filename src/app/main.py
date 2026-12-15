@@ -11,6 +11,9 @@ from pydantic import BaseModel, Field
 from pydantic_ai.messages import ModelMessage, ToolCallPart
 
 from app.agent_config import AgentDeps, create_support_agent
+from app.db import PostgresStore, create_postgres_store
+from app.embeddings import GeminiEmbedder, create_embedder
+from app.poller import GmailPoller
 from app.settings import Settings, get_settings
 
 
@@ -35,6 +38,14 @@ class ChatResponse(BaseModel):
     reply: str
     session_id: str
     tool_calls: list[ToolCallSummary] = Field(default_factory=list)
+
+
+class KnowledgeCreateRequest(BaseModel):
+    """Payload for adding a knowledge base article."""
+
+    title: str | None = None
+    source: str | None = None
+    content: str = Field(..., min_length=1)
 
 
 def _extract_tool_calls(messages: list[ModelMessage]) -> list[ToolCallSummary]:
@@ -66,15 +77,42 @@ def _google_client_config(settings: Settings) -> dict[str, Any]:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Initialize shared application resources and MCP connections on startup."""
+    """Initialize shared resources, DB pool, MCP connections, and poller."""
     settings = get_settings()
+    db = create_postgres_store(settings)
+    if db is not None:
+        await db.open()
+
+    embedder = create_embedder(settings)
     support_agent = create_support_agent(settings)
+
     app.state.settings = settings
+    app.state.db = db
+    app.state.embedder = embedder
     app.state.support_agent = support_agent
     app.state.sessions: dict[str, list[ModelMessage]] = {}
     app.state.oauth_flows: dict[str, Flow] = {}
-    async with support_agent:
-        yield
+    app.state.poller: GmailPoller | None = None
+
+    try:
+        async with support_agent:
+            if settings.poller_enabled and db is not None and settings.gmail_mcp_enabled:
+                poller = GmailPoller(
+                    settings=settings,
+                    agent=support_agent,
+                    db=db,
+                    embedder=embedder,
+                )
+                poller.start()
+                app.state.poller = poller
+            try:
+                yield
+            finally:
+                if app.state.poller is not None:
+                    await app.state.poller.stop()
+    finally:
+        if db is not None:
+            await db.close()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -117,10 +155,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         session_id = payload.session_id or uuid.uuid4().hex
         sessions: dict[str, list[ModelMessage]] = request.app.state.sessions
         history = sessions.get(session_id)
+        settings_obj: Settings = request.app.state.settings
 
         deps = AgentDeps(
             request_id=uuid.uuid4().hex,
             customer_id=payload.customer_id,
+            db=request.app.state.db,
+            embedder=request.app.state.embedder,
+            slack_webhook_url=(
+                settings_obj.slack_webhook_url.get_secret_value()
+                if settings_obj.slack_webhook_url
+                else None
+            ),
         )
         result = await request.app.state.support_agent.run(
             payload.message,
@@ -134,6 +180,65 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             session_id=session_id,
             tool_calls=_extract_tool_calls(result.new_messages()),
         )
+
+    @application.post("/knowledge", tags=["knowledge"])
+    async def add_knowledge(
+        payload: KnowledgeCreateRequest, request: Request
+    ) -> dict[str, Any]:
+        db: PostgresStore | None = request.app.state.db
+        embedder: GeminiEmbedder | None = request.app.state.embedder
+        if db is None or embedder is None:
+            raise HTTPException(
+                status_code=400,
+                detail="DATABASE_URL and GEMINI_API_KEY must be configured.",
+            )
+        embedding = await embedder.embed(payload.content)
+        chunk_id = await db.add_knowledge_chunk(
+            title=payload.title,
+            source=payload.source,
+            content=payload.content,
+            embedding=embedding,
+        )
+        return {"id": chunk_id, "status": "indexed"}
+
+    @application.get("/poller/status", tags=["poller"])
+    async def poller_status(request: Request) -> dict[str, Any]:
+        settings_obj: Settings = request.app.state.settings
+        poller: GmailPoller | None = request.app.state.poller
+        return {
+            "poller_enabled": settings_obj.poller_enabled,
+            "running": poller is not None,
+            "interval_seconds": settings_obj.poller_interval_seconds,
+            "query": settings_obj.poller_query,
+            "last_run_summary": poller.last_run_summary if poller else None,
+        }
+
+    @application.post("/poller/run-once", tags=["poller"])
+    async def poller_run_once(request: Request) -> dict[str, Any]:
+        settings_obj: Settings = request.app.state.settings
+        db: PostgresStore | None = request.app.state.db
+        if db is None:
+            raise HTTPException(
+                status_code=400, detail="DATABASE_URL must be configured."
+            )
+        poller: GmailPoller | None = request.app.state.poller
+        if poller is None:
+            poller = GmailPoller(
+                settings=settings_obj,
+                agent=request.app.state.support_agent,
+                db=db,
+                embedder=request.app.state.embedder,
+            )
+        summary = await poller.poll_once()
+        return summary
+
+    @application.get("/escalations", tags=["escalations"])
+    async def list_escalations(request: Request) -> dict[str, Any]:
+        db: PostgresStore | None = request.app.state.db
+        if db is None:
+            return {"escalations": []}
+        rows = await db.list_recent_escalations(limit=20)
+        return {"escalations": rows}
 
     @application.get("/auth/google/status", tags=["auth"])
     async def google_auth_status(request: Request) -> dict[str, Any]:
