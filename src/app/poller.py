@@ -4,6 +4,7 @@ from typing import Any
 
 from pydantic_ai import Agent
 from pydantic_ai.mcp import MCPToolset
+from pydantic_ai.messages import ToolCallPart
 
 from app.agent_config import AgentDeps
 from app.db import PostgresStore
@@ -63,6 +64,69 @@ class GmailPoller:
         self._stop_event = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self.last_run_summary: dict[str, Any] | None = None
+        self._label_ids: dict[str, str] = {}
+
+    async def _ensure_label_id(
+        self,
+        mcp_ts: MCPToolset,
+        display_name: str,
+        color_preset: str,
+    ) -> str | None:
+        """Return the Gmail labelId for display_name, creating it if missing."""
+        key = display_name.strip().lower()
+        if key in self._label_ids:
+            return self._label_ids[key]
+
+        list_res = await mcp_ts.client.call_tool("list_labels", {})
+        labels = _extract_dict(list_res).get("labels") or []
+        for lbl in labels:
+            name = (lbl.get("name") or "").strip().lower()
+            label_id = lbl.get("labelId") or lbl.get("id")
+            if name and label_id:
+                self._label_ids[name] = label_id
+
+        if key in self._label_ids:
+            return self._label_ids[key]
+
+        create_res = await mcp_ts.client.call_tool(
+            "create_label",
+            {"displayName": display_name, "colorPreset": color_preset},
+        )
+        created = _extract_dict(create_res)
+        label_id = created.get("labelId") or created.get("id")
+        if label_id:
+            self._label_ids[key] = label_id
+            return label_id
+        return None
+
+    async def _apply_thread_labels(
+        self,
+        mcp_ts: MCPToolset,
+        thread_id: str,
+        labels_with_colors: list[tuple[str, str]],
+    ) -> None:
+        """Apply one or more Gmail labels to a thread without failing the poll."""
+        if not self.settings.gmail_labeling_enabled or not labels_with_colors:
+            return
+        try:
+            label_ids: list[str] = []
+            for display_name, color_preset in labels_with_colors:
+                label_id = await self._ensure_label_id(
+                    mcp_ts, display_name, color_preset
+                )
+                if label_id:
+                    label_ids.append(label_id)
+            if label_ids:
+                await mcp_ts.client.call_tool(
+                    "label_thread",
+                    {"threadId": thread_id, "labelIds": label_ids},
+                )
+        except Exception as exc:
+            logger.warning(
+                "Could not label thread %s (ensure gmail.modify scope is authorized): %s",
+                thread_id,
+                exc,
+            )
 
     def start(self) -> None:
         """Start the background polling loop if not already running."""
@@ -211,11 +275,33 @@ class GmailPoller:
             try:
                 result = await self.agent.run(prompt, deps=deps)
                 output_text = result.output.strip()
-                status = (
-                    "ignored_unrelated"
-                    if output_text.startswith("IGNORED_UNRELATED")
-                    else "processed"
-                )
+                tool_names = {
+                    part.tool_name
+                    for msg in result.new_messages()
+                    for part in getattr(msg, "parts", [])
+                    if isinstance(part, ToolCallPart)
+                }
+
+                if output_text.startswith("IGNORED_UNRELATED"):
+                    status = "ignored_unrelated"
+                    labels_to_apply: list[tuple[str, str]] = (
+                        [(self.settings.gmail_label_ignored, "LABEL_COLOR_PRESET_GRAY")]
+                        if self.settings.gmail_label_ignored
+                        else []
+                    )
+                elif "escalate_to_human" in tool_names:
+                    status = "escalated"
+                    labels_to_apply = [
+                        (self.settings.gmail_label_processed, "LABEL_COLOR_PRESET_GREEN"),
+                        (self.settings.gmail_label_escalated, "LABEL_COLOR_PRESET_RED"),
+                    ]
+                else:
+                    status = "processed"
+                    labels_to_apply = [
+                        (self.settings.gmail_label_processed, "LABEL_COLOR_PRESET_GREEN")
+                    ]
+
+                await self._apply_thread_labels(mcp_ts, thread_id, labels_to_apply)
                 await self.db.mark_message_processed(
                     message_id=message_id,
                     thread_id=thread_id,

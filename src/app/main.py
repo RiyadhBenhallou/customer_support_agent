@@ -1,9 +1,10 @@
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 from google_auth_oauthlib.flow import Flow
@@ -13,6 +14,7 @@ from pydantic_ai.messages import ModelMessage, ToolCallPart
 from app.agent_config import AgentDeps, create_support_agent
 from app.db import PostgresStore, create_postgres_store
 from app.embeddings import GeminiEmbedder, create_embedder
+from app.knowledge import extract_text_from_file, index_document
 from app.poller import GmailPoller
 from app.settings import Settings, get_settings
 
@@ -187,19 +189,65 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         db: PostgresStore | None = request.app.state.db
         embedder: GeminiEmbedder | None = request.app.state.embedder
+        settings_obj: Settings = request.app.state.settings
         if db is None or embedder is None:
             raise HTTPException(
                 status_code=400,
                 detail="DATABASE_URL and GEMINI_API_KEY must be configured.",
             )
-        embedding = await embedder.embed(payload.content)
-        chunk_id = await db.add_knowledge_chunk(
+        chunk_ids = await index_document(
+            db=db,
+            embedder=embedder,
             title=payload.title,
             source=payload.source,
             content=payload.content,
-            embedding=embedding,
+            chunk_size=settings_obj.kb_chunk_size,
+            chunk_overlap=settings_obj.kb_chunk_overlap,
         )
-        return {"id": chunk_id, "status": "indexed"}
+        return {
+            "ids": chunk_ids,
+            "chunks_indexed": len(chunk_ids),
+            "status": "indexed",
+        }
+
+    @application.post("/knowledge/upload", tags=["knowledge"])
+    async def upload_knowledge_file(
+        request: Request,
+        file: UploadFile = File(...),
+        title: str | None = Form(None),
+    ) -> dict[str, Any]:
+        db: PostgresStore | None = request.app.state.db
+        embedder: GeminiEmbedder | None = request.app.state.embedder
+        settings_obj: Settings = request.app.state.settings
+        if db is None or embedder is None:
+            raise HTTPException(
+                status_code=400,
+                detail="DATABASE_URL and GEMINI_API_KEY must be configured.",
+            )
+        filename = file.filename or "upload.txt"
+        raw_bytes = await file.read()
+        try:
+            text = extract_text_from_file(filename, raw_bytes)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        resolved_title = title.strip() if title and title.strip() else Path(filename).stem
+        chunk_ids = await index_document(
+            db=db,
+            embedder=embedder,
+            title=resolved_title,
+            source=filename,
+            content=text,
+            chunk_size=settings_obj.kb_chunk_size,
+            chunk_overlap=settings_obj.kb_chunk_overlap,
+        )
+        return {
+            "filename": filename,
+            "title": resolved_title,
+            "ids": chunk_ids,
+            "chunks_indexed": len(chunk_ids),
+            "status": "indexed",
+        }
 
     @application.get("/poller/status", tags=["poller"])
     async def poller_status(request: Request) -> dict[str, Any]:

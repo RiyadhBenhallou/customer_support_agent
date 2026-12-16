@@ -25,18 +25,24 @@ class GoogleOAuthHttpxAuth(httpx2.Auth):
         self._credentials = credentials
         self._token_file = token_file
         self._scopes = scopes
+        self._token_mtime: float | None = None
         self._lock = asyncio.Lock()
 
     def _ensure_credentials(self) -> Credentials:
-        if self._credentials is None and self._token_file is not None:
+        if self._token_file is not None:
             if not self._token_file.exists():
+                self._credentials = None
+                self._token_mtime = None
                 raise RuntimeError(
                     "Google OAuth token not found. Authenticate via Google first."
                 )
-            data = json.loads(self._token_file.read_text(encoding="utf-8"))
-            self._credentials = Credentials.from_authorized_user_info(
-                data, self._scopes
-            )
+            mtime = self._token_file.stat().st_mtime
+            if self._credentials is None or self._token_mtime != mtime:
+                data = json.loads(self._token_file.read_text(encoding="utf-8"))
+                self._credentials = Credentials.from_authorized_user_info(
+                    data, self._scopes
+                )
+                self._token_mtime = mtime
         if self._credentials is None:
             raise RuntimeError("Google OAuth credentials are not configured.")
         return self._credentials

@@ -34,6 +34,29 @@ def api_post(base_url: str, path: str, payload: dict[str, Any] | None = None) ->
         return resp.json()
 
 
+def api_upload_file(
+    base_url: str,
+    path: str,
+    *,
+    filename: str,
+    content: bytes,
+    mime_type: str | None = None,
+    title: str | None = None,
+) -> dict[str, Any]:
+    with httpx.Client(base_url=base_url.rstrip("/"), timeout=120.0) as client:
+        files = {
+            "file": (
+                filename,
+                content,
+                mime_type or "application/octet-stream",
+            )
+        }
+        data = {"title": title} if title else {}
+        resp = client.post(path, files=files, data=data)
+        resp.raise_for_status()
+        return resp.json()
+
+
 def reset_chat() -> None:
     st.session_state.session_id = uuid.uuid4().hex
     st.session_state.messages = []
@@ -176,11 +199,42 @@ with st.sidebar:
             except Exception as exc:
                 st.error(f"Poll failed: {exc}", title="Poller error")
 
+        with st.form("upload_kb_file_form", clear_on_submit=True):
+            uploaded_file = st.file_uploader(
+                "Upload knowledge base file",
+                type=["txt", "md", "pdf", "csv", "json"],
+            )
+            upload_title = st.text_input("Document title (optional)")
+            upload_submitted = st.form_submit_button(
+                "Upload & index file",
+                icon=":material/upload_file:",
+                width="stretch",
+            )
+            if upload_submitted:
+                if uploaded_file is None:
+                    st.warning("Choose a file first.")
+                else:
+                    try:
+                        res = api_upload_file(
+                            api_url,
+                            "/knowledge/upload",
+                            filename=uploaded_file.name,
+                            content=uploaded_file.getvalue(),
+                            mime_type=uploaded_file.type,
+                            title=upload_title or None,
+                        )
+                        st.success(
+                            f"Indexed `{res['filename']}` into {res['chunks_indexed']} chunk(s).",
+                            title="File indexed",
+                        )
+                    except Exception as exc:
+                        st.error(f"Upload failed: {exc}", title="KB upload error")
+
         with st.form("add_kb_form", clear_on_submit=True):
             kb_title = st.text_input("KB article title")
             kb_content = st.text_area("KB article content", height=100)
             submitted = st.form_submit_button(
-                "Add to knowledge base",
+                "Add text to knowledge base",
                 icon=":material/library_add:",
                 width="stretch",
             )
@@ -195,7 +249,7 @@ with st.sidebar:
                             {"title": kb_title or None, "content": kb_content},
                         )
                         st.success(
-                            f"Indexed chunk #{res['id']}.",
+                            f"Indexed {res['chunks_indexed']} chunk(s).",
                             title="Knowledge base updated",
                         )
                     except Exception as exc:

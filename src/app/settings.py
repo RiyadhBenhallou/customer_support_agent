@@ -82,6 +82,7 @@ class Settings(BaseSettings):
         default_factory=lambda: [
             "https://www.googleapis.com/auth/gmail.send",
             "https://www.googleapis.com/auth/gmail.readonly",
+            "https://www.googleapis.com/auth/gmail.modify",
         ]
     )
 
@@ -89,6 +90,8 @@ class Settings(BaseSettings):
     database_url: SecretStr | None = None
     embedding_model: str = "gemini-embedding-001"
     embedding_dimensions: int = Field(default=768, ge=128, le=2000)
+    kb_chunk_size: int = Field(default=800, ge=100, le=8000)
+    kb_chunk_overlap: int = Field(default=150, ge=0, le=2000)
 
     # Slack escalation webhook
     slack_webhook_url: SecretStr | None = None
@@ -98,6 +101,12 @@ class Settings(BaseSettings):
     poller_interval_seconds: int = Field(default=60, ge=10)
     poller_query: str = "in:inbox is:unread"
     poller_max_threads: int = Field(default=10, ge=1, le=50)
+
+    # Gmail labeling settings
+    gmail_labeling_enabled: bool = True
+    gmail_label_processed: str = "Processed by AI"
+    gmail_label_escalated: str = "Escalated"
+    gmail_label_ignored: str | None = None
 
 
 @lru_cache
