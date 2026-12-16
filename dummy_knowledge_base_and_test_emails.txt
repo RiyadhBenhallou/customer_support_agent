@@ -1,0 +1,121 @@
+================================================================================
+ACME CLOUD & GADGETS — DUMMY KNOWLEDGE BASE (FOR TESTING)
+================================================================================
+Tip: You can paste each section below into the Streamlit "Add to knowledge base"
+form (one article per section) so vector search retrieves focused chunks.
+
+--------------------------------------------------------------------------------
+KB ARTICLE 1: Shipping & Delivery Policy
+--------------------------------------------------------------------------------
+Title: Shipping & Delivery Policy
+Content:
+- Standard shipping takes 3 to 5 business days within the US and 7 to 12 business days internationally.
+- Express shipping takes 1 to 2 business days within the US for a flat fee of $15.
+- Orders placed before 2:00 PM EST on business days ship the same day.
+- Tracking numbers are emailed automatically as soon as the carrier scans the package.
+- Free standard shipping is included on all orders over $50.
+
+--------------------------------------------------------------------------------
+KB ARTICLE 2: Password Reset & Account Login
+--------------------------------------------------------------------------------
+Title: Password Reset & Account Login
+Content:
+- To reset your password, go to https://app.acme-example.com/reset and enter your registered email address.
+- Password reset links expire after 30 minutes.
+- If two-factor authentication (2FA) is enabled and you lost your authenticator device, you must use one of your 8-digit backup codes.
+- Accounts are temporarily locked for 15 minutes after 5 consecutive failed login attempts.
+
+--------------------------------------------------------------------------------
+KB ARTICLE 3: Warranty & Hardware Troubleshooting
+--------------------------------------------------------------------------------
+Title: Warranty & Hardware Troubleshooting
+Content:
+- All Acme Smart Hubs include a 1-year limited hardware warranty covering manufacturing defects.
+- If the Smart Hub LED blinks red 3 times, hold the reset button on the back for 10 seconds to perform a soft reboot.
+- Firmware updates are installed automatically overnight between 2:00 AM and 4:00 AM local time when connected to Wi-Fi.
+- Physical damage, liquid spills, and third-party charger damage are not covered under the standard warranty.
+
+--------------------------------------------------------------------------------
+KB ARTICLE 4: Subscription Plans & Cancellation
+--------------------------------------------------------------------------------
+Title: Subscription Plans & Cancellation
+Content:
+- Acme Pro costs $19/month or $180/year and includes unlimited cloud history and priority email support.
+- Acme Basic is free and includes 7 days of event history for up to 2 devices.
+- Users can cancel or downgrade anytime from Settings > Billing > Manage Plan; access continues until the end of the current billing cycle.
+
+--------------------------------------------------------------------------------
+KB ARTICLE 5: When to Escalate to a Human Specialist
+--------------------------------------------------------------------------------
+Title: Human Escalation Policy
+Content:
+- Refunds, chargebacks, and billing disputes MUST be escalated to a human specialist. Do not approve or process refunds directly.
+- Account deletion requests, GDPR/data-export requests, or suspected account compromise/hacked accounts MUST be escalated immediately.
+- Missing or stolen packages marked as "Delivered" by the carrier MUST be escalated to a human specialist for carrier investigation.
+- Any question not covered in the knowledge base must be escalated rather than guessed.
+
+
+================================================================================
+EXAMPLE TEST EMAILS (SEND THESE TO YOUR POLLED GMAIL INBOX)
+================================================================================
+
+--------------------------------------------------------------------------------
+TEST CASE 1: Direct Knowledge Base Answer (No Escalation)
+--------------------------------------------------------------------------------
+Expected behavior: Agent searches KB, finds Shipping Policy, replies with exact
+timelines/fees, does NOT call escalate_to_human.
+
+Subject: How long does shipping take?
+Body:
+Hi support,
+I'm thinking of placing an order for $65 today at 11 AM EST. Do I qualify for
+free shipping, and how long will standard vs express shipping take?
+Thanks!
+
+--------------------------------------------------------------------------------
+TEST CASE 2: Hardware Troubleshooting from KB (No Escalation)
+--------------------------------------------------------------------------------
+Expected behavior: Agent searches KB, finds Warranty & Hardware Troubleshooting,
+explains the 10-second reset button procedure, does NOT escalate.
+
+Subject: Smart Hub blinking red 3 times
+Body:
+Hello,
+My Acme Smart Hub started blinking red 3 times this morning and won't connect.
+What should I do to fix it?
+
+--------------------------------------------------------------------------------
+TEST CASE 3: Explicit Escalation Policy — Refund Request (Slack Alert)
+--------------------------------------------------------------------------------
+Expected behavior: Agent searches KB, sees refunds must be escalated, calls
+escalate_to_human (posts to Slack + logs in Postgres), and replies politely that
+a human specialist will follow up.
+
+Subject: Refund request for Order #ACME-4821
+Body:
+Hi,
+I was charged twice for my Acme Pro annual subscription ($180 twice) on order
+#ACME-4821. Please issue a full refund for the duplicate charge right away.
+
+--------------------------------------------------------------------------------
+TEST CASE 4: Explicit Escalation Policy — Security / Compromised Account (Slack Alert)
+--------------------------------------------------------------------------------
+Expected behavior: Agent calls escalate_to_human immediately and notifies Slack.
+
+Subject: Urgent: Someone accessed my account
+Body:
+Hi team,
+I just got login alerts from a country I've never visited and my backup codes
+aren't working. I think my account has been hacked. Please help!
+
+--------------------------------------------------------------------------------
+TEST CASE 5: Out-of-Scope / Missing KB Info (Fallback Escalation to Slack)
+--------------------------------------------------------------------------------
+Expected behavior: Agent searches KB, finds nothing relevant about enterprise
+HIPAA BAAs / custom SLA contracts, does NOT hallucinate, calls escalate_to_human.
+
+Subject: Enterprise HIPAA BAA & custom SLA inquiry
+Body:
+Hello,
+We are a healthcare clinic looking to deploy 500 Smart Hubs. Can Acme sign a
+HIPAA Business Associate Agreement (BAA) and provide a 99.99% custom SLA?

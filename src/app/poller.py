@@ -108,7 +108,7 @@ class GmailPoller:
             "search_threads",
             {
                 "query": self.settings.poller_query,
-                "maxResults": self.settings.poller_max_threads,
+                "pageSize": self.settings.poller_max_threads,
                 "view": "THREAD_VIEW_SUMMARY",
             },
         )
@@ -158,18 +158,39 @@ class GmailPoller:
             subject = latest.get("subject") or "(no subject)"
             body = latest.get("plaintextBody") or latest.get("snippet") or ""
 
+            sender_lower = sender.lower()
+            if any(
+                token in sender_lower
+                for token in ("noreply@", "no-reply@", "notifications@", "mailer-daemon@")
+            ):
+                await self.db.mark_message_processed(
+                    message_id=message_id,
+                    thread_id=thread_id,
+                    sender=sender,
+                    subject=subject,
+                    status="ignored_automated",
+                )
+                skipped_count += 1
+                continue
+
             prompt = (
-                "A new customer support email arrived. Process it now:\n"
+                "An email arrived in the inbox. First decide if it is a genuine "
+                "customer support inquiry.\n"
                 f"- Thread ID: {thread_id}\n"
                 f"- Message ID: {message_id}\n"
                 f"- From: {sender}\n"
                 f"- Subject: {subject}\n\n"
                 f"Email body:\n{body}\n\n"
                 "Instructions:\n"
-                "1. Use `search_knowledge_base` to find relevant documentation.\n"
-                "2. If the knowledge base answers the question clearly, reply to "
+                "1. If this email is personal, a newsletter, marketing, an automated "
+                "notification/receipt, or unrelated to customer support, DO NOT reply "
+                "and DO NOT call `escalate_to_human`. Respond ONLY with:\n"
+                "   IGNORED_UNRELATED: <short reason>\n"
+                "2. Otherwise, use `search_knowledge_base` to find relevant "
+                "documentation.\n"
+                "3. If the knowledge base answers the question clearly, reply to "
                 f"the customer using `reply` with `messageId='{message_id}'`.\n"
-                "3. If the knowledge base does not have the answer or human help "
+                "4. If the knowledge base does not have the answer or human help "
                 "is required, call `escalate_to_human` with the reason, customer "
                 "email, subject, and a short snippet."
             )
@@ -189,15 +210,24 @@ class GmailPoller:
 
             try:
                 result = await self.agent.run(prompt, deps=deps)
+                output_text = result.output.strip()
+                status = (
+                    "ignored_unrelated"
+                    if output_text.startswith("IGNORED_UNRELATED")
+                    else "processed"
+                )
                 await self.db.mark_message_processed(
                     message_id=message_id,
                     thread_id=thread_id,
                     sender=sender,
                     subject=subject,
-                    status="processed",
-                    summary=result.output[:500],
+                    status=status,
+                    summary=output_text[:500],
                 )
-                processed_count += 1
+                if status == "ignored_unrelated":
+                    skipped_count += 1
+                else:
+                    processed_count += 1
             except Exception as exc:
                 logger.exception(
                     "Failed processing message %s (thread %s): %s",
