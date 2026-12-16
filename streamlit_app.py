@@ -62,6 +62,51 @@ def reset_chat() -> None:
     st.session_state.messages = []
 
 
+@st.dialog("Email processing log", width="large")
+def show_email_logs_dialog(base_url: str) -> None:
+    status_options = [
+        "All",
+        "processed",
+        "escalated",
+        "failed",
+        "ignored_unrelated",
+        "ignored_automated",
+        "skipped_sent",
+    ]
+    selected = st.segmented_control(
+        "Filter by status",
+        options=status_options,
+        default="All",
+    )
+    query = "/poller/emails?limit=50"
+    if selected and selected != "All":
+        query += f"&status={selected}"
+    try:
+        data = api_get(base_url, query)
+        emails = data.get("emails", [])
+        if not emails:
+            st.info("No email records match this filter.")
+        else:
+            rows = [
+                {
+                    "Time": (e.get("processed_at") or "")[:19].replace("T", " "),
+                    "Status": e.get("status"),
+                    "Sender": e.get("sender"),
+                    "Subject": e.get("subject"),
+                    "Reason / Summary": e.get("summary") or "",
+                }
+                for e in emails
+            ]
+            st.dataframe(
+                rows,
+                hide_index=True,
+                width="stretch",
+                alt="Recent email processing statuses, senders, subjects, and reasons",
+            )
+    except Exception as exc:
+        st.error(f"Failed to load email logs: {exc}", title="Log error")
+
+
 init_state()
 
 with st.sidebar:
@@ -198,6 +243,13 @@ with st.sidebar:
                 st.success(f"Poll complete: {summary}", title="Poller ran")
             except Exception as exc:
                 st.error(f"Poll failed: {exc}", title="Poller error")
+
+        if st.button(
+            "Email logs",
+            icon=":material/receipt_long:",
+            width="stretch",
+        ):
+            show_email_logs_dialog(api_url)
 
         with st.form("upload_kb_file_form", clear_on_submit=True):
             uploaded_file = st.file_uploader(

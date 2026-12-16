@@ -288,6 +288,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         rows = await db.list_recent_escalations(limit=20)
         return {"escalations": rows}
 
+    @application.get("/poller/emails", tags=["poller"])
+    async def list_poller_emails(
+        request: Request,
+        limit: int = 50,
+        status: str | None = None,
+    ) -> dict[str, Any]:
+        db: PostgresStore | None = request.app.state.db
+        if db is None:
+            return {"emails": []}
+        rows = await db.list_recent_processed(
+            limit=max(1, min(limit, 200)),
+            status=status or None,
+        )
+        return {"emails": rows}
+
     @application.get("/auth/google/status", tags=["auth"])
     async def google_auth_status(request: Request) -> dict[str, Any]:
         settings_obj: Settings = request.app.state.settings

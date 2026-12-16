@@ -214,6 +214,7 @@ class GmailPoller:
                     sender=latest.get("sender"),
                     subject=latest.get("subject"),
                     status="skipped_sent",
+                    summary="Skipped outgoing SENT-only message.",
                 )
                 skipped_count += 1
                 continue
@@ -233,6 +234,7 @@ class GmailPoller:
                     sender=sender,
                     subject=subject,
                     status="ignored_automated",
+                    summary=f"Ignored automated sender: {sender}",
                 )
                 skipped_count += 1
                 continue
@@ -320,6 +322,14 @@ class GmailPoller:
                     message_id,
                     thread_id,
                     exc,
+                )
+                await self.db.mark_message_processed(
+                    message_id=message_id,
+                    thread_id=thread_id,
+                    sender=sender,
+                    subject=subject,
+                    status="failed",
+                    summary=f"{type(exc).__name__}: {exc}"[:500],
                 )
                 failed_count += 1
 

@@ -173,11 +173,11 @@ class PostgresStore:
         ]
 
     async def is_message_processed(self, message_id: str) -> bool:
-        """Return True if a Gmail message ID has already been processed."""
+        """Return True if a Gmail message ID has already been handled (non-failed)."""
         pool = self._require_pool()
         async with pool.acquire() as conn:
             val = await conn.fetchval(
-                "SELECT 1 FROM processed_emails WHERE message_id = $1;",
+                "SELECT 1 FROM processed_emails WHERE message_id = $1 AND status != 'failed';",
                 message_id,
             )
             return val is not None
@@ -192,14 +192,17 @@ class PostgresStore:
         status: str,
         summary: str | None = None,
     ) -> None:
-        """Record a Gmail message as processed."""
+        """Record or update a Gmail message processing status and reason."""
         pool = self._require_pool()
         async with pool.acquire() as conn:
             await conn.execute(
                 """
                 INSERT INTO processed_emails (message_id, thread_id, sender, subject, status, summary)
                 VALUES ($1, $2, $3, $4, $5, $6)
-                ON CONFLICT (message_id) DO NOTHING;
+                ON CONFLICT (message_id) DO UPDATE SET
+                    status = EXCLUDED.status,
+                    summary = EXCLUDED.summary,
+                    processed_at = NOW();
                 """,
                 message_id,
                 thread_id,
@@ -239,19 +242,34 @@ class PostgresStore:
             )
             return int(row_id)
 
-    async def list_recent_processed(self, limit: int = 20) -> list[dict[str, Any]]:
-        """Return recent processed email records."""
+    async def list_recent_processed(
+        self, limit: int = 20, status: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Return recent processed email records, optionally filtered by status."""
         pool = self._require_pool()
         async with pool.acquire() as conn:
-            rows = await conn.fetch(
-                """
-                SELECT message_id, thread_id, sender, subject, status, summary, processed_at
-                FROM processed_emails
-                ORDER BY processed_at DESC
-                LIMIT $1;
-                """,
-                limit,
-            )
+            if status:
+                rows = await conn.fetch(
+                    """
+                    SELECT message_id, thread_id, sender, subject, status, summary, processed_at
+                    FROM processed_emails
+                    WHERE status = $1
+                    ORDER BY processed_at DESC
+                    LIMIT $2;
+                    """,
+                    status,
+                    limit,
+                )
+            else:
+                rows = await conn.fetch(
+                    """
+                    SELECT message_id, thread_id, sender, subject, status, summary, processed_at
+                    FROM processed_emails
+                    ORDER BY processed_at DESC
+                    LIMIT $1;
+                    """,
+                    limit,
+                )
             return [dict(r) for r in rows]
 
     async def list_recent_escalations(self, limit: int = 20) -> list[dict[str, Any]]:
