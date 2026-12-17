@@ -108,6 +108,11 @@ class Settings(BaseSettings):
     gmail_label_escalated: str = "Escalated"
     gmail_label_ignored: str | None = None
 
+    # Admin dashboard credentials
+    admin_username: str = "admin"
+    admin_password: SecretStr | None = None
+    admin_session_secret: SecretStr | None = None
+
 
 @lru_cache
 def get_settings() -> Settings:

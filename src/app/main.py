@@ -4,13 +4,18 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 from google_auth_oauthlib.flow import Flow
 from pydantic import BaseModel, Field
 from pydantic_ai.messages import ModelMessage, ToolCallPart
 
+from app.admin_auth import (
+    create_admin_token,
+    require_admin,
+    verify_admin_credentials,
+)
 from app.agent_config import AgentDeps, create_support_agent
 from app.db import PostgresStore, create_postgres_store
 from app.embeddings import GeminiEmbedder, create_embedder
@@ -48,6 +53,13 @@ class KnowledgeCreateRequest(BaseModel):
     title: str | None = None
     source: str | None = None
     content: str = Field(..., min_length=1)
+
+
+class AdminLoginRequest(BaseModel):
+    """Credentials payload for admin dashboard login."""
+
+    username: str = Field(..., min_length=1)
+    password: str = Field(..., min_length=1)
 
 
 def _extract_tool_calls(messages: list[ModelMessage]) -> list[ToolCallSummary]:
@@ -364,6 +376,158 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if settings_obj.gmail_token_file.exists():
             settings_obj.gmail_token_file.unlink()
         return {"logged_out": True}
+
+    # ------------------------------------------------------------------
+    # Admin dashboard API (protected by env-configured credentials)
+    # ------------------------------------------------------------------
+
+    @application.post("/admin/login", tags=["admin"])
+    async def admin_login(
+        payload: AdminLoginRequest, request: Request
+    ) -> dict[str, str]:
+        settings_obj: Settings = request.app.state.settings
+        if not verify_admin_credentials(
+            settings_obj, payload.username, payload.password
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid username or password.",
+            )
+        token = create_admin_token(settings_obj, payload.username)
+        return {
+            "access_token": token,
+            "token_type": "bearer",
+            "username": payload.username,
+        }
+
+    @application.get("/admin/me", tags=["admin"])
+    async def admin_me(username: str = Depends(require_admin)) -> dict[str, str]:
+        return {"username": username}
+
+    @application.get("/admin/overview", tags=["admin"])
+    async def admin_overview(
+        request: Request, _admin: str = Depends(require_admin)
+    ) -> dict[str, Any]:
+        settings_obj: Settings = request.app.state.settings
+        db: PostgresStore | None = request.app.state.db
+        poller: GmailPoller | None = request.app.state.poller
+        has_token = settings_obj.gmail_token_file.exists() or bool(
+            settings_obj.google_refresh_token
+        )
+        stats = (
+            await db.get_dashboard_stats()
+            if db is not None
+            else {
+                "email_counts": {},
+                "escalation_count": 0,
+                "knowledge_chunk_count": 0,
+            }
+        )
+        return {
+            "app_name": settings_obj.app_name,
+            "environment": settings_obj.environment,
+            "model": settings_obj.llm_model,
+            "allowed_tools": settings_obj.gmail_mcp_allowed_tools,
+            "google_authenticated": has_token,
+            "gmail_mcp_enabled": settings_obj.gmail_mcp_enabled,
+            "slack_configured": bool(settings_obj.slack_webhook_url),
+            "database_configured": db is not None,
+            "poller": {
+                "enabled": settings_obj.poller_enabled,
+                "running": poller is not None,
+                "interval_seconds": settings_obj.poller_interval_seconds,
+                "query": settings_obj.poller_query,
+                "last_run_summary": poller.last_run_summary if poller else None,
+            },
+            "stats": stats,
+        }
+
+    @application.get("/admin/emails", tags=["admin"])
+    async def admin_emails(
+        request: Request,
+        limit: int = 50,
+        status_filter: str | None = None,
+        _admin: str = Depends(require_admin),
+    ) -> dict[str, Any]:
+        db: PostgresStore | None = request.app.state.db
+        if db is None:
+            return {"emails": []}
+        rows = await db.list_recent_processed(
+            limit=max(1, min(limit, 200)),
+            status=status_filter or None,
+        )
+        return {"emails": rows}
+
+    @application.get("/admin/escalations", tags=["admin"])
+    async def admin_escalations(
+        request: Request,
+        limit: int = 50,
+        _admin: str = Depends(require_admin),
+    ) -> dict[str, Any]:
+        db: PostgresStore | None = request.app.state.db
+        if db is None:
+            return {"escalations": []}
+        rows = await db.list_recent_escalations(limit=max(1, min(limit, 200)))
+        return {"escalations": rows}
+
+    @application.get("/admin/knowledge", tags=["admin"])
+    async def admin_list_knowledge(
+        request: Request,
+        limit: int = 100,
+        _admin: str = Depends(require_admin),
+    ) -> dict[str, Any]:
+        db: PostgresStore | None = request.app.state.db
+        if db is None:
+            return {"chunks": []}
+        chunks = await db.list_knowledge_chunks(limit=max(1, min(limit, 200)))
+        return {"chunks": chunks}
+
+    @application.post("/admin/knowledge", tags=["admin"])
+    async def admin_add_knowledge(
+        payload: KnowledgeCreateRequest,
+        request: Request,
+        _admin: str = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return await add_knowledge(payload, request)
+
+    @application.post("/admin/knowledge/upload", tags=["admin"])
+    async def admin_upload_knowledge(
+        request: Request,
+        file: UploadFile = File(...),
+        title: str | None = Form(None),
+        _admin: str = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return await upload_knowledge_file(request, file=file, title=title)
+
+    @application.delete("/admin/knowledge/{chunk_id}", tags=["admin"])
+    async def admin_delete_knowledge(
+        chunk_id: int,
+        request: Request,
+        _admin: str = Depends(require_admin),
+    ) -> dict[str, Any]:
+        db: PostgresStore | None = request.app.state.db
+        if db is None:
+            raise HTTPException(
+                status_code=400, detail="DATABASE_URL must be configured."
+            )
+        deleted = await db.delete_knowledge_chunk(chunk_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Knowledge chunk not found.")
+        return {"deleted": True, "id": chunk_id}
+
+    @application.post("/admin/poller/run-once", tags=["admin"])
+    async def admin_poller_run_once(
+        request: Request, _admin: str = Depends(require_admin)
+    ) -> dict[str, Any]:
+        return await poller_run_once(request)
+
+    @application.post("/admin/chat", response_model=ChatResponse, tags=["admin"])
+    async def admin_chat(
+        payload: ChatRequest,
+        request: Request,
+        _admin: str = Depends(require_admin),
+    ) -> ChatResponse:
+        return await chat(payload, request)
 
     return application
 

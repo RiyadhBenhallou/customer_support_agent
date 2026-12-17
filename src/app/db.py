@@ -287,6 +287,54 @@ class PostgresStore:
             )
             return [dict(r) for r in rows]
 
+    async def get_dashboard_stats(self) -> dict[str, Any]:
+        """Return aggregate counts for the admin dashboard."""
+        pool = self._require_pool()
+        async with pool.acquire() as conn:
+            status_rows = await conn.fetch(
+                """
+                SELECT status, COUNT(*)::int AS count
+                FROM processed_emails
+                GROUP BY status;
+                """
+            )
+            escalation_count = await conn.fetchval(
+                "SELECT COUNT(*)::int FROM escalations;"
+            )
+            knowledge_count = await conn.fetchval(
+                "SELECT COUNT(*)::int FROM knowledge_chunks;"
+            )
+        return {
+            "email_counts": {r["status"]: int(r["count"]) for r in status_rows},
+            "escalation_count": int(escalation_count or 0),
+            "knowledge_chunk_count": int(knowledge_count or 0),
+        }
+
+    async def list_knowledge_chunks(self, limit: int = 100) -> list[dict[str, Any]]:
+        """Return stored knowledge base chunks without raw embedding vectors."""
+        pool = self._require_pool()
+        async with pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT id, title, source, content, metadata, created_at
+                FROM knowledge_chunks
+                ORDER BY created_at DESC, id DESC
+                LIMIT $1;
+                """,
+                limit,
+            )
+            return [dict(r) for r in rows]
+
+    async def delete_knowledge_chunk(self, chunk_id: int) -> bool:
+        """Delete a knowledge base chunk by ID. Returns True if deleted."""
+        pool = self._require_pool()
+        async with pool.acquire() as conn:
+            result = await conn.execute(
+                "DELETE FROM knowledge_chunks WHERE id = $1;",
+                chunk_id,
+            )
+            return result.endswith("1")
+
 
 def create_postgres_store(settings: Settings) -> PostgresStore | None:
     """Create a PostgresStore if DATABASE_URL is configured."""
