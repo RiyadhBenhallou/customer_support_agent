@@ -4,7 +4,7 @@ An autonomous customer support agent built with **FastAPI**, **PydanticAI**, **G
 
 ## Demo
 
-https://github.com/user-attachments/assets/YOUR-VIDEO-ID
+https://private-user-images.githubusercontent.com/157654216/755799881-4042a729-9a3e-4817-bb04-1c92cb9c48d6.mp4?jwt=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJnaXRodWIuY29tIiwiYXVkIjoicmF3LmdpdGh1YnVzZXJjb250ZW50LmNvbSIsImtleSI6ImtleTUiLCJleHAiOjE3OTgwNDg0NjIsIm5iZiI6MTc5ODA0ODE2MiwicGF0aCI6Ii8xNTc2NTQyMTYvNzU1Nzk5ODgxLTQwNDJhNzI5LTlhM2UtNDgxNy1iYjA0LTFjOTJjYjljNDhkNi5tcDQ_WC1BbXotQWxnb3JpdGhtPUFXUzQtSE1BQy1TSEEyNTYmWC1BbXotQ3JlZGVudGlhbD1BS0lBVkNPRFlMU0E1M1BRSzRaQSUyRjIwMjYxMjIzJTJGdXMtZWFzdC0xJTJGczMlMkZhd3M0X3JlcXVlc3QmWC1BbXotRGF0ZT0yMDI2MTIyM1QxNzQ5MjJaJlgtQW16LUV4cGlyZXM9MzAwJlgtQW16LVNpZ25hdHVyZT1lNmVkZTJmYzMzMjI2ZTcxMGI3Y2FkZTQ3NTg3Yjg3NTkyNTRhOWFhN2E0NGUwZjZmY2UyNGI5ZGY0NGZhNTQ0JlgtQW16LVNpZ25lZEhlYWRlcnM9aG9zdCZyZXNwb25zZS1jb250ZW50LXR5cGU9dmlkZW8lMkZtcDQifQ.f0vkC359goN-fQ_0oC8KCO9NgE6eli4bjyOsOq9Ti4c
 
 > Recorded live against the running FastAPI + React/shadcn dashboard: admin login, KPI overview, dark/light theme toggle, email log inspection, escalations, knowledge base, and live agent chat with `search_knowledge_base`.
 
