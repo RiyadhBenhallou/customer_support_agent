@@ -4,7 +4,7 @@ An autonomous customer support agent built with **FastAPI**, **PydanticAI**, **G
 
 ## Demo
 
-[Watch the demo walkthrough (assets/demo.mp4)](assets/demo.mp4)
+https://github.com/user-attachments/assets/YOUR-VIDEO-ID
 
 > Recorded live against the running FastAPI + React/shadcn dashboard: admin login, KPI overview, dark/light theme toggle, email log inspection, escalations, knowledge base, and live agent chat with `search_knowledge_base`.
 
